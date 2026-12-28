@@ -1,5 +1,7 @@
 # Library API
 
+[![Library API CI](https://github.com/lprfernandes-projects/libraryapi/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/lprfernandes-projects/libraryapi/actions/workflows/ci.yml)
+
 A book catalogue built with **ASP.NET Core Minimal APIs on .NET 10**. Clients can search by title and use a 13-digit ISBN to create, retrieve, update or delete a book. Entity Framework Core stores the catalogue in SQLite.
 
 The ISBN is the book's primary key. Creating a book returns `201 Created` with its URL in the `Location` header. Submitting the same ISBN again returns `409 Conflict` and leaves the original entry unchanged.
