@@ -13,6 +13,8 @@ jobs:
     name: Build and run integration tests
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      coverage: ${{ steps.measure.outputs.percent }}
     env:
       TEST_PROJECT: tests/library.minimalapi.tests.integration/library.minimalapi.tests.integration.csproj
 
@@ -35,8 +37,110 @@ jobs:
       - name: Build API and tests
         run: dotnet build "$TEST_PROJECT" --configuration Release --no-restore
 
-      - name: Run integration tests
+      - name: Run integration tests with Coverlet
         run: >-
           dotnet test "$TEST_PROJECT" --configuration Release --no-build
           --logger "console;verbosity=normal"
+          --collect:"XPlat Code Coverage"
+          --results-directory "$RUNNER_TEMP/coverage"
           -- RunConfiguration.TreatNoTestsAsError=true
+          "DataCollectionRunSettings.DataCollectors.DataCollector.Configuration.Include=[library.minimalapi]*"
+
+      - name: Measure API line coverage
+        id: measure
+        shell: python
+        run: |
+          import os
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          reports = list((Path(os.environ["RUNNER_TEMP"]) / "coverage").rglob("coverage.cobertura.xml"))
+          if len(reports) != 1:
+              raise SystemExit(f"Expected one Cobertura report, found {len(reports)}.")
+
+          root = ET.parse(reports[0]).getroot()
+          modules = {p.get("name", "").lower().removesuffix(".dll") for p in root.findall("./packages/package")}
+          if modules != {"library.minimalapi"}:
+              raise SystemExit("Expected coverage from the library.minimalapi assembly only.")
+
+          covered = int(root.attrib["lines-covered"])
+          total = int(root.attrib["lines-valid"])
+          if total <= 0 or not 0 <= covered <= total:
+              raise SystemExit("Missing or invalid executable line count.")
+
+          percent = f"{100 * covered / total:.1f}"
+          summary = f"**API line coverage: {percent}%** ({covered} of {total} executable lines)"
+          print(summary)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+              print(summary, file=out)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print(f"percent={percent}", file=out)
+
+  badge:
+    name: Publish coverage badge
+    needs: integration
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    concurrency:
+      group: libraryapi-coverage-badge
+      queue: max
+
+    steps:
+      # No source checkout or test code runs with this job's write token.
+      - name: Update coverage.svg on the coverage-badge branch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PERCENT: ${{ needs.integration.outputs.coverage }}
+        run: |
+          set -euo pipefail
+          [[ "$PERCENT" =~ ^([0-9]{1,2}\.[0-9]|100\.0)$ ]] || exit 1
+
+          # Start with an empty repository and never check out remote files.
+          cd "$(mktemp -d)"
+          git init -q -b coverage-badge
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config credential.helper '!gh auth git-credential'
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          previous=$(git ls-remote --heads origin refs/heads/coverage-badge)
+          if [[ -n "$previous" ]]; then
+            git fetch -q --depth=1 origin refs/heads/coverage-badge
+            if [[ "$(git ls-tree --name-only FETCH_HEAD)" != "coverage.svg" ]] ||
+               ! git show FETCH_HEAD:coverage.svg | grep -Fq '<!-- libraryapi-coverage -->'; then
+              echo "::error::The coverage-badge branch is already in use."
+              exit 1
+            fi
+            git reset -q --mixed FETCH_HEAD
+          fi
+
+          cat > coverage.svg <<SVG
+          <svg xmlns="http://www.w3.org/2000/svg" width="148" height="20" role="img" aria-label="Line coverage: $PERCENT%">
+            <!-- libraryapi-coverage -->
+            <title>Line coverage: $PERCENT%</title>
+            <rect width="148" height="20" rx="3" fill="#555"/>
+            <path fill="#0969da" d="M92 0h53q3 0 3 3v14q0 3-3 3H92z"/>
+            <g fill="#fff" font-family="Verdana,DejaVu Sans,sans-serif" font-size="11" text-anchor="middle">
+              <text x="46" y="14">line coverage</text>
+              <text x="120" y="14">$PERCENT%</text>
+            </g>
+          </svg>
+          SVG
+
+          git add coverage.svg
+          if git diff --cached --quiet; then
+            echo "Coverage unchanged."
+            exit 0
+          fi
+
+          # A slower run must not publish over a more recent main commit.
+          latest=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
+          if [[ "$latest" != "$GITHUB_SHA" ]]; then
+            echo "Skipping badge because main has advanced."
+            exit 0
+          fi
+          git commit -qm "Update API line coverage to $PERCENT%"
+          git push origin HEAD:refs/heads/coverage-badge
