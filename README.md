@@ -1,158 +1,76 @@
-# Library Minimal API
+# Library API
 
-A small REST API for managing books, built with **ASP.NET Core Minimal APIs (.NET 10)**. This is a hands-on learning project covering HTTP endpoints, dependency injection, Entity Framework Core, SQLite, validation, API documentation, and integration testing.
+A book catalogue built with **ASP.NET Core Minimal APIs on .NET 10**. Clients can search by title and use a 13-digit ISBN to create, retrieve, update or delete a book. Entity Framework Core stores the catalogue in SQLite.
 
-## Features
+The ISBN is the book's primary key. Creating a book returns `201 Created` with its URL in the `Location` header. Submitting the same ISBN again returns `409 Conflict` and leaves the original entry unchanged.
 
-- Create, retrieve, update, and delete books
-- Search books by title and retrieve a single book by ISBN
-- Persist data using **Entity Framework Core** and **SQLite**
-- Apply model validation using data annotations and ASP.NET Core's validation services
-- Explore the API through **OpenAPI** and **Swagger UI** in Development
-- Exercise the HTTP endpoints through a separate **xUnit integration-test project**
+## Run locally
 
-## Tech stack
+Install the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0), then run the following commands.
 
-- **.NET 10 / C#** — ASP.NET Core Minimal APIs
-- **Entity Framework Core 10** — persistence, model mapping, and migrations
-- **SQLite** — local database
-- **Microsoft.AspNetCore.OpenApi** — OpenAPI document generation
-- **Swashbuckle Swagger UI** — interactive API documentation
-- **xUnit + Microsoft.AspNetCore.Mvc.Testing** — integration testing with `WebApplicationFactory`
-
-## Project structure
-
-```text
-libraryapi/
-├── libraryapi.sln
-├── src/
-│   └── library.minimalapi/
-│       ├── Contracts/          # IBookService and other interfaces
-│       ├── Data/               # ApplicationDbContext
-│       ├── Endpoints/          # BookEndpoints and BookHandlers
-│       ├── Extensions/         # Startup and DI configuration
-│       ├── Migrations/         # EF Core migrations
-│       ├── Model/              # Book record and validation attributes
-│       ├── Services/           # BookService
-│       ├── Program.cs
-│       ├── appsettings.json
-│       └── library.minimalapi.csproj
-├── tests/
-│   └── library.minimalapi.tests.integration/
-└── README.md
+```sh
+git clone https://github.com/lprfernandes-projects/libraryapi.git
+cd libraryapi
+dotnet run --project src/library.minimalapi --launch-profile http
 ```
 
-The application separates **route registration** (`BookEndpoints`), **HTTP request handling** (`BookHandlers`), and **data/business operations** (`BookService`).
+The `http` profile starts the API at `http://localhost:5018` in `Development`. On startup, EF Core applies pending migrations to `library.db` in the API project's content root.
 
-## API endpoints
+Open [Swagger UI](http://localhost:5018/swagger) to try the endpoints or inspect the [OpenAPI document](http://localhost:5018/openapi/v1.json). Both are available in `Development`.
 
-| Method | Route | Description |
-| --- | --- | --- |
-| `GET` | `/books` | Get all books |
-| `GET` | `/book?isbn={isbn}` | Get a book by ISBN |
-| `GET` | `/search?searchTerm={term}` | Search books by title |
-| `POST` | `/book` | Create a book |
-| `PUT` | `/book?isbn={isbn}` | Update a book |
-| `DELETE` | `/book?isbn={isbn}` | Delete a book |
+## Try it
 
-### Example book payload
+In a second terminal, use Bash and curl to add a book. The example assumes this ISBN is new to the catalogue.
 
-```json
-{
-  "isbn": "9780132350884",
-  "title": "Clean Code",
-  "author": "Robert C. Martin",
-  "shortDescription": "A book about writing maintainable code.",
-  "pageCount": 464,
-  "releaseDate": "2008-08-01"
-}
+```sh
+curl -i 'http://localhost:5018/book' \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "isbn": "9780132350884",
+    "title": "Clean Code",
+    "author": "Robert C. Martin",
+    "shortDescription": "A handbook of agile software craftsmanship.",
+    "pageCount": 464,
+    "releaseDate": "2008-08-01"
+  }'
 ```
 
-`isbn` must contain **13 digits**. The model also validates title length, author length, description length, and page count. Dates are represented as `yyyy-MM-dd`.
+Look for `Location: /book?isbn=9780132350884` in the response. Repeat the request to see the conflict, then retrieve the book by ISBN or search for part of its title.
 
-### Example request
-
-```http
-GET http://localhost:5018/books
-Accept: application/json
+```sh
+curl -i 'http://localhost:5018/book?isbn=9780132350884'
+curl -i 'http://localhost:5018/search?searchTerm=clean'
 ```
 
-The API uses conventional HTTP responses such as `200 OK`, `201 Created`, `204 No Content`, `400 Bad Request`, and `404 Not Found`; duplicate ISBNs are handled as a conflict in the current implementation. Response details may evolve as the project is refined.
+## Endpoints
 
-## Getting started
+| Method | Route | Success | Selected error cases |
+| --- | --- | --- | --- |
+| GET | `/books` | `200` with an array, empty if there are no books | — |
+| GET | `/book?isbn={isbn}` | `200` with the book | `400` missing ISBN, `404` unknown ISBN |
+| GET | `/search?searchTerm={term}` | `200` with matching books | `400` missing or blank term |
+| POST | `/book` | `201` with the book and its location | `400` invalid ISBN format, `409` duplicate ISBN |
+| PUT | `/book?isbn={isbn}` | `200` with the updated book | `400` ISBN mismatch, `404` unknown ISBN |
+| DELETE | `/book?isbn={isbn}` | `204` with no body | `400` missing or blank ISBN, `404` unknown ISBN |
 
-### Prerequisites
-
-- [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
-- EF Core command-line tools (`dotnet ef`) for migrations
-
-### Run locally
-
-From the repository root:
-
-```powershell
-dotnet restore
-dotnet build
-cd src/library.minimalapi
-```
-
-If `dotnet ef` is not installed, install it first:
-
-```powershell
-dotnet tool install --global dotnet-ef --version "10.*"
-```
-
-Apply the existing migrations to create the local SQLite schema:
-
-```powershell
-dotnet ef database update
-```
-
-Start the API:
-
-```powershell
-dotnet run
-```
-
-Use the local URL printed by the application. The sample HTTP requests use `http://localhost:5018`; your actual port may differ.
-
-### Swagger / OpenAPI
-
-When running in the **Development** environment:
-
-- Swagger UI: `/swagger`
-- OpenAPI JSON: `/openapi/v1.json`
-
-The project uses ASP.NET Core's built-in OpenAPI document generator with Swagger UI as the interactive frontend.
+`PUT` takes the same JSON fields as `POST`. The ISBN in the body must match the query parameter. The [book model](src/library.minimalapi/Model/Book.cs) checks for exactly 13 digits without verifying the ISBN checksum.
 
 ## Integration tests
 
-The `tests/library.minimalapi.tests.integration` project uses **xUnit** and **`WebApplicationFactory`** to send real HTTP requests through the application's routing and middleware. The tests exercise behaviors such as successful book creation, invalid input, and duplicate ISBN handling.
+From the repository root, run the suite with the .NET SDK. The API does not need to be running.
 
-> **Database isolation:** Before running state-changing integration tests repeatedly, configure the test host to use its own SQLite database (or a correctly managed SQLite in-memory database). Tests should not write to the development `library.db` file.
-
-Once the test database is isolated, run tests from the repository root:
-
-```powershell
-dotnet test
+```sh
+dotnet test tests/library.minimalapi.tests.integration/library.minimalapi.tests.integration.csproj
 ```
 
-## Database notes
+The [14 xUnit tests](tests/library.minimalapi.tests.integration/BookEndpointsTests.cs) exercise all six routes over HTTP. They check the creation response and its `Location` header, duplicate ISBNs, invalid input, empty results, title searches, updates and deletions.
 
-The default SQLite connection string is configured under `ConnectionStrings:DefaultConnection` in `appsettings.json`:
+Each test creates its own [`LibraryApiFactory`](tests/library.minimalapi.tests.integration/LibraryApiFactory.cs). The factory starts the app in `Testing`, opens an in-memory SQLite connection and applies the same EF Core migrations used in development. Keeping that connection open lets requests within a test share data. Disposing the factory discards the database.
 
-```json
-{
-  "ConnectionStrings": {
-    "DefaultConnection": "Data Source=library.db"
-  }
-}
-```
+## How a request reaches SQLite
 
-A relative SQLite path can resolve differently when the API runs directly versus under a test runner. To avoid surprises, resolve the database path against the application's **content root**, or configure an explicit absolute path for each environment.
+For `POST /book`, follow the request through three files.
 
-EF Core migrations in `Migrations/` belong in version control. Local `library.db`, `library.db-wal`, `library.db-shm`, and generated `bin/` and `obj/` files do not.
-
-## Project status
-
-This is a **learning and portfolio project**, not a production-ready library management system. Current areas of focus include reliable HTTP error responses, test isolation, and integration-test coverage.
+1. [`BookEndpoints.cs`](src/library.minimalapi/Endpoints/BookEndpoints.cs) maps the route to `CreateBookAsync`.
+2. [`BookHandlers.cs`](src/library.minimalapi/Endpoints/BookHandlers.cs) calls `IBookService` and translates the result into an HTTP response.
+3. [`BookService.cs`](src/library.minimalapi/Services/BookService.cs) checks for an existing ISBN and saves the new book through EF Core.
