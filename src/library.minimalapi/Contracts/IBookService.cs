@@ -1,11 +1,16 @@
 namespace library.minimalapi.Contracts;
 
+public enum CreateBookResult
+{
+    Created,
+    DuplicateIsbn
+}
+
 public interface IBookService
 {
-    public Task<IEnumerable<Book>> GetAllAsync();
-    public Task<IEnumerable<Book>> SearchByTitleAsync(string searchTerm);
-    public Task<Book?> GetByIsbnAsync(string isbn);
-    public Task<bool> DeleteByIsbnAsync(string isbn);
-    public Task<bool> UpdateByIsbnAsync(string isbn, Book book);
-    public Task<bool> CreateAsync(Book book);
+    Task<IReadOnlyList<Book>> ListAsync(string? searchTerm, int offset, int limit, CancellationToken cancellationToken);
+    Task<Book?> GetByIsbnAsync(string isbn, CancellationToken cancellationToken);
+    Task<bool> DeleteByIsbnAsync(string isbn, CancellationToken cancellationToken);
+    Task<bool> UpdateByIsbnAsync(string isbn, Book book, CancellationToken cancellationToken);
+    Task<CreateBookResult> CreateAsync(Book book, CancellationToken cancellationToken);
 }

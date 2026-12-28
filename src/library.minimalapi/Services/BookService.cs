@@ -1,6 +1,6 @@
-
 using library.minimalapi.Contracts;
 using library.minimalapi.Data;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
 namespace library.minimalapi.Services;
@@ -14,77 +14,75 @@ public class BookService : IBookService
         _dbContext = dbContext;
     }
 
-    public async Task<IEnumerable<Book>> GetAllAsync()
+    public async Task<IReadOnlyList<Book>> ListAsync(
+        string? searchTerm, int offset, int limit, CancellationToken cancellationToken)
     {
-        return await _dbContext.Books.ToListAsync();
+        IQueryable<Book> query = searchTerm is null ? _dbContext.Books : MatchingTitles(searchTerm);
+        return await query.AsNoTracking()
+            .OrderBy(book => book.Title)
+            .ThenBy(book => book.Isbn)
+            .Skip(offset)
+            .Take(limit)
+            .ToListAsync(cancellationToken);
     }
 
-    public async Task<Book?> GetByIsbnAsync(string isbn)
+    public Task<Book?> GetByIsbnAsync(string isbn, CancellationToken cancellationToken)
     {
-        return await _dbContext.Books.SingleOrDefaultAsync(x => x.Isbn == isbn);
+        return _dbContext.Books.AsNoTracking()
+            .SingleOrDefaultAsync(book => book.Isbn == isbn, cancellationToken);
     }
 
-    public async Task<bool> CreateAsync(Book book)
+    public async Task<CreateBookResult> CreateAsync(Book book, CancellationToken cancellationToken)
     {
-        if (book is null) return false;
+        // Books.Isbn is the primary key. Let SQLite arbitrate concurrent inserts.
+        const int sqliteConstraintPrimaryKey = 1555;
+        var entry = _dbContext.Books.Add(book);
 
-        if (await _dbContext.Books.AnyAsync(x => x.Isbn == book.Isbn)) return false;
-
-        await _dbContext.Books.AddAsync(book);
-
-        int docsChanged = await _dbContext.SaveChangesAsync();
-
-        if (docsChanged < 1) return false;
-
-        return true;
-    }
-
-    public async Task<bool> DeleteByIsbnAsync(string isbn)
-    {
-        var book = await _dbContext.Books.SingleOrDefaultAsync(x => x.Isbn == isbn);
-
-        if (book is null)
+        try
         {
-            return false;
+            await _dbContext.SaveChangesAsync(cancellationToken);
+            return CreateBookResult.Created;
         }
-
-        _dbContext.Remove(book);
-        var nrRowsChanged = await _dbContext.SaveChangesAsync();
-
-        if (nrRowsChanged < 1)
+        catch (DbUpdateException ex) when (
+            ex.InnerException is SqliteException { SqliteExtendedErrorCode: sqliteConstraintPrimaryKey }
+            && ex.Entries.Count == 1 && ReferenceEquals(ex.Entries[0].Entity, book))
         {
-            return false;
+            entry.State = EntityState.Detached;
+            return CreateBookResult.DuplicateIsbn;
         }
-
-        return true;
     }
 
-    public async Task<bool> UpdateByIsbnAsync(string isbn, Book book)
+    public async Task<bool> DeleteByIsbnAsync(string isbn, CancellationToken cancellationToken)
     {
-        var existingBook = await _dbContext.Books.AsNoTracking().FirstOrDefaultAsync(b => b.Isbn == isbn);
-
-
-        if (existingBook is null) return false;
-
-        var updatedBook = new Book(book.Isbn, book.Title, book.Author, book.ShortDescription, book.PageCount,
-            book.ReleaseDate);
-
-        _dbContext.Update(updatedBook);
-        var nrRowsChanged = await _dbContext.SaveChangesAsync();
-
-        if (nrRowsChanged < 1)
-        {
-            return false;
-        }
-
-        return true;
+        var deleted = await _dbContext.Books
+            .Where(book => book.Isbn == isbn)
+            .ExecuteDeleteAsync(cancellationToken);
+        return deleted == 1;
     }
 
-    public async Task<IEnumerable<Book>> SearchByTitleAsync(string searchTerm)
+    public async Task<bool> UpdateByIsbnAsync(string isbn, Book book, CancellationToken cancellationToken)
     {
-        var books = await _dbContext.Books
-            .Where(x => x.Title.ToLower().Contains(searchTerm.ToLower()))
-            .ToListAsync();
-        return books;
+        var updated = await _dbContext.Books
+            .Where(existing => existing.Isbn == isbn)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(b => b.Title, book.Title)
+                .SetProperty(b => b.Author, book.Author)
+                .SetProperty(b => b.ShortDescription, book.ShortDescription)
+                .SetProperty(b => b.PageCount, book.PageCount)
+                .SetProperty(b => b.ReleaseDate, book.ReleaseDate), cancellationToken);
+        return updated == 1;
+    }
+
+    private IQueryable<Book> MatchingTitles(string searchTerm)
+    {
+        // SQLite's built-in lower() only handles ASCII. Keep filtering in the
+        // query, with the same literal, case-insensitive comparison for all titles.
+        var connection = (SqliteConnection)_dbContext.Database.GetDbConnection();
+        connection.CreateFunction<string, string, bool>("library_contains",
+            static (title, term) => title.Contains(term, StringComparison.OrdinalIgnoreCase),
+            isDeterministic: true);
+
+        return _dbContext.Books
+            .FromSql($"SELECT * FROM Books WHERE library_contains(Title, {searchTerm}) = 1");
     }
 }

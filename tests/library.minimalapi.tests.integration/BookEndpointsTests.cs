@@ -1,7 +1,6 @@
 using System.Net;
 using AwesomeAssertions;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.AspNetCore.Mvc.Testing;
 
 namespace library.minimalapi.tests.integration;
 
@@ -64,11 +63,7 @@ public class BookEndpointsTests : IDisposable
 
         // Assert
         firstResponse.StatusCode.Should().Be(HttpStatusCode.Created);
-        result.StatusCode.Should().Be(HttpStatusCode.Conflict);
-
-        var error = await result.Content.ReadFromJsonAsync<string>();
-
-        error.Should().Be("A book with this ISBN already exists.");
+        await AssertProblemAsync(result, HttpStatusCode.Conflict);
     }
 
 
@@ -103,7 +98,7 @@ public class BookEndpointsTests : IDisposable
 
         // Assert
 
-        result.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        await AssertProblemAsync(result, HttpStatusCode.NotFound);
     }
 
 
@@ -220,12 +215,7 @@ public class BookEndpointsTests : IDisposable
             updatedBook);
 
         // Assert
-        result.StatusCode.Should().Be(HttpStatusCode.NotFound);
-
-        var error = await result.Content.ReadFromJsonAsync<ProblemDetails>();
-
-        error.Should().NotBeNull();
-        error.Detail.Should().Be("It wasn't possible to update the book");
+        await AssertProblemAsync(result, HttpStatusCode.NotFound);
     }
 
 
@@ -238,12 +228,14 @@ public class BookEndpointsTests : IDisposable
 
         //Act
         var result = await httpClient.PutAsJsonAsync("/book?isbn=0000000000000", updatedBook);
-        var error = await result.Content.ReadFromJsonAsync<string>();
-
+        var error = await result.Content.ReadFromJsonAsync<HttpValidationProblemDetails>();
 
         //Assert
         result.StatusCode.Should().Be(HttpStatusCode.BadRequest);
-        error.Should().Be("isbn and the book property isbn are not the same");
+        Assert.Equal("application/problem+json", result.Content.Headers.ContentType?.MediaType);
+        Assert.NotNull(error);
+        Assert.Equal(400, error.Status);
+        Assert.Contains("isbn", error.Errors.Keys);
     }
 
 
@@ -273,9 +265,19 @@ public class BookEndpointsTests : IDisposable
         var result = await httpClient.DeleteAsync($"/book?isbn={isbn}");
 
         // Assert
-        result.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        await AssertProblemAsync(result, HttpStatusCode.NotFound);
     }
 
+
+    private static async Task AssertProblemAsync(HttpResponseMessage response, HttpStatusCode status)
+    {
+        Assert.Equal(status, response.StatusCode);
+        Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+        var problem = await response.Content.ReadFromJsonAsync<ProblemDetails>();
+        Assert.NotNull(problem);
+        Assert.Equal((int)status, problem.Status);
+        Assert.False(string.IsNullOrWhiteSpace(problem.Title));
+    }
 
     private Book GenerateBook(string title = "ABC")
     {
