@@ -51,6 +51,8 @@ jobs:
         shell: python
         run: |
           import os
+          from collections import defaultdict
+          from html import escape
           import xml.etree.ElementTree as ET
           from pathlib import Path
 
@@ -75,6 +77,40 @@ jobs:
               print(summary, file=out)
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
               print(f"percent={percent}", file=out)
+
+          # A single source line can occur in more than one class in the report.
+          files = defaultdict(dict)
+          for cls in root.findall("./packages/package/classes/class"):
+              path = cls.get("filename", "").replace("\\", "/").rsplit("src/library.minimalapi/", 1)[-1]
+              for line in cls.findall("./lines/line"):
+                  number = int(line.attrib["number"])
+                  lines = files[path]
+                  lines[number] = lines.get(number, False) or int(line.attrib["hits"]) > 0
+
+          def ranges(numbers):
+              spans = []
+              for n in numbers:
+                  if spans and n == spans[-1][1] + 1:
+                      spans[-1][1] = n
+                  else:
+                      spans.append([n, n])
+              labels = [str(a) if a == b else f"{a}-{b}" for a, b in spans]
+              return ", ".join(labels[:15]) + (", ..." if len(labels) > 15 else "") or "-"
+
+          rows = []
+          for path, lines in files.items():
+              missed = sorted(n for n, hit in lines.items() if not hit)
+              hits = len(lines) - len(missed)
+              rows.append((-len(missed), path, hits, len(lines), ranges(missed)))
+
+          if rows:
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+                  print("\n### Line coverage by file\n", file=out)
+                  print("| File | Covered | Coverage | Missed | Uncovered lines |", file=out)
+                  print("| --- | ---: | ---: | ---: | --- |", file=out)
+                  for negative_count, path, hits, count, gaps in sorted(rows):
+                      name = escape(" ".join(path.split())).replace("|", "&#124;")
+                      print(f"| <code>{name}</code> | {hits}/{count} | {100*hits/count:.1f}% | {-negative_count} | {gaps} |", file=out)
 
   badge:
     name: Publish coverage badge
