@@ -46,7 +46,7 @@ jobs:
           -- RunConfiguration.TreatNoTestsAsError=true
           "DataCollectionRunSettings.DataCollectors.DataCollector.Configuration.Include=[library.minimalapi]*"
 
-      - name: Measure API line coverage
+      - name: Measure application and unfiltered line coverage
         id: measure
         shell: python
         run: |
@@ -70,22 +70,25 @@ jobs:
           if total <= 0 or not 0 <= covered <= total:
               raise SystemExit("Missing or invalid executable line count.")
 
-          percent = f"{100 * covered / total:.1f}"
-          summary = f"**API line coverage: {percent}%** ({covered} of {total} executable lines)"
-          print(summary)
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
-              print(summary, file=out)
-          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-              print(f"percent={percent}", file=out)
-
-          # A single source line can occur in more than one class in the report.
+          # Count each executable source line once, even when several classes share it.
           files = defaultdict(dict)
           for cls in root.findall("./packages/package/classes/class"):
               path = cls.get("filename", "").replace("\\", "/").rsplit("src/library.minimalapi/", 1)[-1]
+              if not path:
+                  raise SystemExit("Cannot classify a class with no source filename.")
+              path = Path(path).as_posix()
               for line in cls.findall("./lines/line"):
                   number = int(line.attrib["number"])
                   lines = files[path]
                   lines[number] = lines.get(number, False) or int(line.attrib["hits"]) > 0
+
+          def scope(path):
+              folders = [p.casefold() for p in Path(path).parts[:-1]]
+              if "obj" in folders:
+                  return "Build output"
+              if "migrations" in folders:
+                  return "EF migrations"
+              return "Application"
 
           def ranges(numbers):
               spans = []
@@ -97,20 +100,44 @@ jobs:
               labels = [str(a) if a == b else f"{a}-{b}" for a, b in spans]
               return ", ".join(labels[:15]) + (", ..." if len(labels) > 15 else "") or "-"
 
-          rows = []
+          groups = {"Application": [], "EF migrations": [], "Build output": []}
           for path, lines in files.items():
               missed = sorted(n for n, hit in lines.items() if not hit)
               hits = len(lines) - len(missed)
-              rows.append((-len(missed), path, hits, len(lines), ranges(missed)))
+              groups[scope(path)].append((-len(missed), path, hits, len(lines), ranges(missed)))
 
-          if rows:
-              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
-                  print("\n### Line coverage by file\n", file=out)
+          counts = {
+              group: (sum(r[2] for r in rows), sum(r[3] for r in rows))
+              for group, rows in groups.items()
+          }
+          app_hits, app_total = counts["Application"]
+          if not app_total:
+              raise SystemExit("No executable application lines found. Check the report paths.")
+          percent = f"{100 * app_hits / app_total:.1f}"
+          summary = f"**Application line coverage: {percent}%** ({app_hits}/{app_total})"
+          raw = f"**Unfiltered Coverlet coverage: {100 * covered / total:.1f}%** ({covered}/{total})"
+          print(summary)
+          print(raw)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+              print(summary + "  \n" + raw, file=out)
+              print("\nThe badge counts application lines, including startup and configuration.", file=out)
+              print("Files under obj/ and Migrations/ are reported separately below.\n", file=out)
+              print("| Scope | Covered | Coverage | Missed |", file=out)
+              print("| --- | ---: | ---: | ---: |", file=out)
+              for group, (hits, count) in counts.items():
+                  if count:
+                      print(f"| {group} | {hits}/{count} | {100*hits/count:.1f}% | {count-hits} |", file=out)
+              for group, rows in groups.items():
+                  if not rows:
+                      continue
+                  print(f"\n### {group} by file\n", file=out)
                   print("| File | Covered | Coverage | Missed | Uncovered lines |", file=out)
                   print("| --- | ---: | ---: | ---: | --- |", file=out)
                   for negative_count, path, hits, count, gaps in sorted(rows):
                       name = escape(" ".join(path.split())).replace("|", "&#124;")
                       print(f"| <code>{name}</code> | {hits}/{count} | {100*hits/count:.1f}% | {-negative_count} | {gaps} |", file=out)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print(f"percent={percent}", file=out)
 
   badge:
     name: Publish coverage badge
@@ -154,14 +181,14 @@ jobs:
           fi
 
           cat > coverage.svg <<SVG
-          <svg xmlns="http://www.w3.org/2000/svg" width="148" height="20" role="img" aria-label="Line coverage: $PERCENT%">
+          <svg xmlns="http://www.w3.org/2000/svg" width="176" height="20" role="img" aria-label="Application line coverage: $PERCENT%">
             <!-- libraryapi-coverage -->
-            <title>Line coverage: $PERCENT%</title>
-            <rect width="148" height="20" rx="3" fill="#555"/>
-            <path fill="#0969da" d="M92 0h53q3 0 3 3v14q0 3-3 3H92z"/>
+            <title>Application line coverage: $PERCENT% (excludes obj/ and Migrations/)</title>
+            <rect width="176" height="20" rx="3" fill="#555"/>
+            <path fill="#0969da" d="M120 0h53q3 0 3 3v14q0 3-3 3H120z"/>
             <g fill="#fff" font-family="Verdana,DejaVu Sans,sans-serif" font-size="11" text-anchor="middle">
-              <text x="46" y="14">line coverage</text>
-              <text x="120" y="14">$PERCENT%</text>
+              <text x="60" y="14">app line coverage</text>
+              <text x="148" y="14">$PERCENT%</text>
             </g>
           </svg>
           SVG
@@ -178,5 +205,5 @@ jobs:
             echo "Skipping badge because main has advanced."
             exit 0
           fi
-          git commit -qm "Update API line coverage to $PERCENT%"
+          git commit -qm "Update application line coverage to $PERCENT%"
           git push origin HEAD:refs/heads/coverage-badge
