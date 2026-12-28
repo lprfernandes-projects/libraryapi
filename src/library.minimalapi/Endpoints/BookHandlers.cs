@@ -4,82 +4,95 @@ namespace library.minimalapi.Extensions;
 
 public static class BookHandlers
 {
-   public static async Task<IResult> GetAllBooksAsync(IBookService bookService)
-   {
-      var books = await bookService.GetAllAsync();
-      return Results.Ok(books);
-   }
+    private const int DefaultPageSize = 20;
+    private const int MaxPageSize = 100;
 
-   public static async Task<IResult> GetBookByIsbnAsync(string? isbn, IBookService bookService)
-   {
-      if (isbn is null)
-         return Results.BadRequest("Isbn missing");
+    public static Task<IResult> GetAllBooksAsync(
+        IBookService bookService, CancellationToken cancellationToken,
+        int page = 1, int pageSize = DefaultPageSize) =>
+        ListBooksAsync(bookService, null, page, pageSize, cancellationToken);
 
-      var book = await bookService.GetByIsbnAsync(isbn);
+    public static async Task<IResult> SearchBooksByTitleAsync(
+        string? searchTerm, IBookService bookService, CancellationToken cancellationToken,
+        int page = 1, int pageSize = DefaultPageSize)
+    {
+        if (string.IsNullOrWhiteSpace(searchTerm))
+            return Invalid(nameof(searchTerm), "Enter a search term.");
 
-      if (book is null)
-         return Results.NotFound();
+        return await ListBooksAsync(bookService, searchTerm, page, pageSize, cancellationToken);
+    }
 
-      return Results.Ok(book);
-   }
+    private static async Task<IResult> ListBooksAsync(
+        IBookService bookService, string? searchTerm, int page, int pageSize, CancellationToken cancellationToken)
+    {
+        if (page < 1)
+            return Invalid(nameof(page), "Page numbers start at 1.");
+        if (pageSize is < 1 or > MaxPageSize)
+            return Invalid(nameof(pageSize), $"Choose a page size between 1 and {MaxPageSize}.");
 
-   public static async Task<IResult> SearchBooksByTitleAsync(string? searchTerm, IBookService bookService)
-   {
-      if (string.IsNullOrWhiteSpace(searchTerm))
-      {
-         return Results.BadRequest("search term missing");
-      }
+        var offset = (long)(page - 1) * pageSize;
+        if (offset > int.MaxValue)
+            return Invalid(nameof(page), "The requested page is too far into the catalogue.");
 
-      var books = await bookService.SearchByTitleAsync(searchTerm);
+        var books = await bookService.ListAsync(searchTerm, (int)offset, pageSize, cancellationToken);
+        return Results.Ok(books);
+    }
 
-      return Results.Ok(books);
-   }
+    public static async Task<IResult> GetBookByIsbnAsync(
+        string? isbn, IBookService bookService, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(isbn)) return MissingIsbn();
 
-   public static async Task<IResult> CreateBookAsync(Book? book, IBookService bookService)
-   {
-      if (book is null) return Results.NoContent();
+        var book = await bookService.GetByIsbnAsync(isbn, cancellationToken);
+        return book is null ? BookNotFound() : Results.Ok(book);
+    }
 
-      bool created = await bookService.CreateAsync(book);
+    public static async Task<IResult> CreateBookAsync(
+        Book? book, IBookService bookService, CancellationToken cancellationToken)
+    {
+        if (book is null) return MissingBook();
 
-      if (!created)
-         return Results.Conflict("A book with this ISBN already exists.");
+        var result = await bookService.CreateAsync(book, cancellationToken);
+        if (result == CreateBookResult.DuplicateIsbn)
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status409Conflict,
+                title: "Duplicate ISBN",
+                detail: "A book with this ISBN already exists.");
+        }
 
-      return Results.Created($"/book?isbn={book.Isbn}", book);
-   }
+        return Results.Created($"/book?isbn={book.Isbn}", book);
+    }
 
-   public static async Task<IResult> UpdateBookAsync(string? isbn, Book? book, IBookService bookService)
-   {
-      if (book is null)
-         return Results.BadRequest("Updated book's details missing");
+    public static async Task<IResult> UpdateBookAsync(
+        string? isbn, Book? book, IBookService bookService, CancellationToken cancellationToken)
+    {
+        if (book is null) return MissingBook();
+        if (string.IsNullOrWhiteSpace(isbn)) return MissingIsbn();
+        if (isbn != book.Isbn)
+            return Invalid(nameof(isbn), "The query ISBN must match the ISBN in the book.");
 
-      if (isbn is null)
-         return Results.BadRequest("Isbn missing");
+        var updated = await bookService.UpdateByIsbnAsync(isbn, book, cancellationToken);
+        return updated ? Results.Ok(book) : BookNotFound();
+    }
 
-      if (isbn != book.Isbn)
-         return Results.BadRequest("isbn and the book property isbn are not the same");
+    public static async Task<IResult> DeleteBookAsync(
+        string? isbn, IBookService bookService, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(isbn)) return MissingIsbn();
 
-      bool updated = await bookService.UpdateByIsbnAsync(isbn, book);
+        var deleted = await bookService.DeleteByIsbnAsync(isbn, cancellationToken);
+        return deleted ? Results.NoContent() : BookNotFound();
+    }
 
-      if (!updated)
-      {
-         return Results.Problem(
-            statusCode: StatusCodes.Status404NotFound,
-            title: "Book not found",
-            detail: "It wasn't possible to update the book");
-      }
+    private static IResult MissingBook() => Invalid("book", "A book is required.");
 
-      return Results.Ok(book);
-   }
+    private static IResult MissingIsbn() => Invalid("isbn", "An ISBN is required.");
 
-   public static async Task<IResult> DeleteBookAsync(string? isbn, IBookService bookService)
-   {
-      if (string.IsNullOrWhiteSpace(isbn))
-         return Results.BadRequest("isbn cannot be blank");
+    private static IResult Invalid(string field, string message) =>
+        Results.ValidationProblem(new Dictionary<string, string[]> { [field] = [message] });
 
-      bool deleted = await bookService.DeleteByIsbnAsync(isbn);
-
-      if (!deleted) return Results.NotFound("It wasn't possible to delete the book.");
-
-      return Results.NoContent();
-   }
+    private static IResult BookNotFound() =>
+        Results.Problem(statusCode: StatusCodes.Status404NotFound, title: "Book not found",
+            detail: "No book was found with this ISBN.");
 }
