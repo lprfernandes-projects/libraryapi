@@ -1,6 +1,6 @@
 # Library API
 
-[![Library API CI](https://github.com/lprfernandes-projects/libraryapi/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/lprfernandes-projects/libraryapi/actions/workflows/ci.yml)
+[![Library API CI](https://github.com/lprfernandes-projects/libraryapi/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/lprfernandes-projects/libraryapi/actions/workflows/ci.yml) [![Application line coverage](https://raw.githubusercontent.com/lprfernandes-projects/libraryapi/refs/heads/coverage-badge/coverage.svg)](#line-coverage)
 
 A book catalogue built with **ASP.NET Core Minimal APIs on .NET 10**. Clients can search by title and use a 13-digit ISBN to create, retrieve, update or delete a book. Entity Framework Core stores the catalogue in SQLite.
 
@@ -65,9 +65,15 @@ From the repository root, run the suite with the .NET SDK. The API does not need
 dotnet test tests/library.minimalapi.tests.integration/library.minimalapi.tests.integration.csproj
 ```
 
-The [14 xUnit tests](tests/library.minimalapi.tests.integration/BookEndpointsTests.cs) exercise all six routes over HTTP. They check the creation response and its `Location` header, duplicate ISBNs, invalid input, empty results, title searches, updates and deletions.
+The xUnit suite exercises all six routes over HTTP. [Endpoint tests](tests/library.minimalapi.tests.integration/BookEndpointsTests.cs) check status codes, response bodies and the `Location` header. [Contract tests](tests/library.minimalapi.tests.integration/BookContractTests.cs) use follow-up requests to verify that updates persist, deleted books disappear and a duplicate ISBN leaves the original book unchanged.
 
 Each test creates its own [`LibraryApiFactory`](tests/library.minimalapi.tests.integration/LibraryApiFactory.cs). The factory starts the app in `Testing`, opens an in-memory SQLite connection and applies the same EF Core migrations used in development. Keeping that connection open lets requests within a test share data. Disposing the factory discards the database.
+
+### Line coverage
+
+The badge shows the percentage of executable application lines covered by the integration tests. It includes startup and configuration code. The [CI workflow](https://github.com/lprfernandes-projects/libraryapi/actions/workflows/ci.yml) reports build output (`obj/`) and EF Core migrations (`Migrations/`) separately and keeps the unfiltered Coverlet total in the run summary.
+
+The badge updates when the workflow succeeds after a push to `main`.
 
 ## How a request reaches SQLite
 
